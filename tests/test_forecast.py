@@ -19,10 +19,14 @@ def weekly(n=300, drift=0.002, seed=1, start=1_500_000_000):
 
 
 def tfs(sw, sd):
+    """sd > 0: the Daily set-up the model reads as favourable (last break bearish -> rebound)."""
+    sign = (sd > 0) - (sd < 0)
+    daily = [{"id": "structure", "label": "Struttura", "vote": -2 * sign, "weight": 3, "why": "x"},
+             {"id": "momentum", "label": "Momentum", "vote": sign, "weight": 1.5, "why": "y"}]
     return {"W": {"score": sw, "factors": [{"label": "Dollaro", "vote": -2, "weight": 2, "why": "x"}],
                   "analysis": {"zones_above": [{"low": 99999, "high": 99999.5, "type": "FVG", "dir": "bear"}],
                                "zones_below": []}},
-            "D": {"score": sd, "factors": [], "analysis": {"zones_above": [], "zones_below": []}}}
+            "D": {"score": sd, "factors": daily, "analysis": {"zones_above": [], "zones_below": []}}}
 
 
 class ForecastTest(unittest.TestCase):
@@ -114,6 +118,15 @@ class ForecastTest(unittest.TestCase):
         h = fc.update_history(h, f2, w[:-1])     # evaluated entries are never overwritten
         self.assertEqual(h["entries"][0]["ref_price"], frozen["ref_price"])
         self.assertEqual(h["stats"]["evaluated"], 1)
+        self.assertEqual(h["stats"]["prob_checked"], 1)
+        self.assertEqual(len(h["entries"][0]["brier"]), 2)
+
+    def test_without_daily_votes_only_the_base_rate(self):
+        w = weekly()
+        t = tfs(1, 1)
+        t["D"]["factors"] = []
+        f = fc.build(w, w[:-1], t, None, w[-1]["c"], w[-1]["t"] + 5 * 86400)
+        self.assertEqual((f["p_up"], f["direction"], f["drivers"]), (f["base_up"], "neutral", []))
 
     def test_history_garbage(self):
         for junk in (None, [], "x", {"entries": "x"}, {"entries": [1, None, {"week_start": "a"}]}):

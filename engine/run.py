@@ -19,6 +19,7 @@ from .http import register_secret, redact
 from .sources import (TF_SECONDS, Cache, SourceStatus, drop_open_candle, fetch_cot, fetch_fred,
                       fetch_prices, now_iso)
 from .structure import analyze_tf
+from .calibration import probability
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "site" / "data"
@@ -72,20 +73,30 @@ def update_history(history: dict, results: dict, closed: dict) -> dict:
         r = results[tf]
         entries.append({"tf": tf, "candle_t": last["t"], "made_at": now_iso(), "bias": r["bias"],
                         "confidence": r["confidence"], "price": round(last["c"], 2), "outcome": None})
-    # evaluate
+    # evaluate: from the candle's own final close to the close HORIZON candles later, both read from
+    # the same series. "v": 2 marks entries evaluated this way (older ones are recomputed once).
+    index = {tf: {c["t"]: i for i, c in enumerate(closed.get(tf) or [])} for tf in TFS}
     for e in entries:
-        if e["outcome"] is not None or e["tf"] not in closed:
+        if (e["outcome"] is not None and e.get("v") == 2) or not closed.get(e["tf"]):
             continue
         if e["bias"] == "neutral":
             e["outcome"] = "skip"
             continue
-        target = e["candle_t"] + HORIZON[e["tf"]] * TF_SECONDS[e["tf"]]
-        later = [c for c in closed[e["tf"]] if c["t"] >= target]
-        if not later:
+        c, i, h = closed[e["tf"]], index[e["tf"]].get(e["candle_t"]), HORIZON[e["tf"]]
+        if i is not None:
+            if i + h >= len(c):
+                e["outcome"] = None
+                continue
+            e["price"], after = round(c[i]["c"], 2), c[i + h]["c"]
+        elif e["outcome"] is None:         # price source changed: its candle is not in the series
+            later = [x for x in c if x["t"] >= e["candle_t"] + h * TF_SECONDS[e["tf"]]]
+            if not later:
+                continue
+            after = later[0]["c"]
+        else:
             continue
-        after = later[0]["c"]
         sign = 1 if e["bias"] == "bullish" else -1
-        e["price_after"] = round(after, 2)
+        e["price_after"], e["v"] = round(after, 2), 2
         e["outcome"] = "hit" if (after - e["price"]) * sign > 0 else "miss"
     entries = entries[-HISTORY_MAX:]
 
@@ -100,6 +111,8 @@ def update_history(history: dict, results: dict, closed: dict) -> dict:
         stats[tf] = {"evaluated": len(ev),
                      "pending": sum(1 for e in entries if e["tf"] == tf and e["outcome"] is None),
                      "accuracy": round(sum(e["outcome"] == "hit" for e in ev) / len(ev) * 100) if ev else None,
+                     # same candles, trivial strategy: always "up"
+                     "always_up": round(sum(e["price_after"] > e["price"] for e in ev) / len(ev) * 100) if ev else None,
                      "calibration": buckets, "horizon_candles": HORIZON[tf]}
     return {"entries": entries, "stats": stats, "updated_at": now_iso()}
 
@@ -183,6 +196,7 @@ def run(auto: bool = False) -> int:
         for tf in TFS:
             hk, hname = HIGHER[tf]
             tfs[tf]["context"] = scoring.context_label(tf, tfs[tf]["bias"], tfs[hk]["bias"] if hk else None, hname)
+            tfs[tf]["probability"] = probability(tf, tfs[tf]["factors"], HORIZON[tf])
             tfs[tf]["zone_of_interest"] = scoring.zone_of_interest(tfs[tf]["bias"], tfs[tf]["analysis"])
 
         macro = {}
@@ -217,7 +231,11 @@ def run(auto: bool = False) -> int:
         payload = {
             "prezzo": out["price"], "fonte_prezzi": prices["provider"],
             "timeframes": {tf: {"bias": tfs[tf]["bias"], "contesto": tfs[tf]["context"],
-                                "confidenza_pct": tfs[tf]["confidence"],
+                                "accordo_fattori_pct": tfs[tf]["confidence"],
+                                "probabilita_storica": {"rialzo_pct": tfs[tf]["probability"]["p_up"],
+                                                        "frequenza_normale_pct": tfs[tf]["probability"]["base"],
+                                                        "vantaggio_statistico": "piccolo" if tfs[tf]["probability"]["edge"] else "nessuno",
+                                                        "candele": HORIZON[tf]},
                                 "fattori": [{k: f[k] for k in ("label", "vote", "weight", "why")} for f in tfs[tf]["factors"]],
                                 "zona_interesse": tfs[tf]["zone_of_interest"],
                                 "premium_discount": tfs[tf]["analysis"]["premium_discount"],
@@ -235,8 +253,8 @@ def run(auto: bool = False) -> int:
                 "settimana": forecast["label"],
                 "stato": "settimana in corso" if forecast["in_progress"] else "prossima settimana",
                 "direzione": {"bullish": "rialzista", "bearish": "ribassista"}.get(forecast["direction"], "incerta (nessuna direzione netta)"),
-                "probabilita_pct": forecast["probability"], "range_68pct": (forecast["volatility"] or {}).get("range68"),
-                "analoghi_storici": forecast["components"]["analogs"], "scenari": forecast["scenarios"],
+                "probabilita_rialzo_pct": forecast["p_up"], "frequenza_normale_rialzo_pct": forecast["base_up"], "range_68pct": (forecast["volatility"] or {}).get("range68"),
+                "motivo": [d["why"] for d in forecast["drivers"]], "scenari": forecast["scenarios"],
                 "eventi_chiave": forecast["key_events"]},
             "reazioni_recenti": [{"evento": e["title"], "reazione": e["reaction"]} for e in events["recent"]],
         }
@@ -266,7 +284,8 @@ def run(auto: bool = False) -> int:
     if out.get("timeframes"):
         for tf in TFS:
             t = out["timeframes"][tf]
-            print(f"{tf:>2}: {t['context']} | confidenza {t['confidence']}%")
+            print(f"{tf:>2}: {t['context']} | accordo {t['confidence']}%"
+                  f" | rialzo {(t.get('probability') or {}).get('p_up')}%")
     return 0 if st_prices.status != "down" else 1
 
 

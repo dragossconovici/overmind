@@ -1,20 +1,16 @@
 """Weekly forecast ("Previsioni"): the week in progress, or the next one once it has closed.
 
-Three independent, transparent ingredients:
+1. Direction: the Daily price model of engine/calibration.py (structure + momentum, 5 days),
+   the only signal that beat gold's base rate in the backtest (research/forecast_check.py).
+   The former "50% analogs + 50% macro/COT scores" did WORSE than the base rate and was dropped.
+2. Volatility: weekly return dispersion of the last year, scaled to the time left until
+   the target week closes (it narrows as the week goes on) and widened when market-moving
+   USD data are scheduled. Backtest since 2018: 69.7% of closes inside the 68% range, 92.7% inside the 95%.
+3. Historical analogs: shown as context only, they do not enter the forecast.
 
-1. Historical analogs (price only, ~10 years of weekly candles): weeks with the same
-   set-up as now (trend vs 20-week average, 4-week momentum, last week's direction)
-   -> how often the FOLLOWING week closed higher, and by how much. Shrunk towards the
-   overall base rate when the sample is small.
-2. Overmind's model (macro + COT + structure + momentum): the Weekly and Daily scores.
-3. Volatility: weekly return dispersion of the last year, scaled to the time left until
-   the target week closes (it narrows as the week goes on) and widened when market-moving USD data are scheduled.
-
-P(up) = 50% analogs + 50% model, capped 30-70%: a week ahead, nobody honest is more sure.
 The site's forecast keeps updating during the week. The track record instead keeps the last
-forecast made BEFORE the week opened, and checks it when the week closes, so the
-site shows a real track record (direction hit rate and how often the close fell inside
-the 68% range - a calibrated range should contain it ~2 times out of 3).
+forecast made BEFORE the week opened, and checks it when the week closes: direction, range,
+and Brier score of P(up) against the plain base rate.
 """
 from __future__ import annotations
 
@@ -24,6 +20,7 @@ import statistics
 import time
 from datetime import datetime, timezone
 
+from .calibration import BASE, daily_p_up, direction as call_direction
 from .sources import now_iso
 
 WEEK = 7 * 86400
@@ -31,7 +28,6 @@ DAY = 86400
 WEEK_LEN = 4 * DAY + 21 * 3600   # Monday 00:00 -> Friday 21:00 UTC
 P_CAP = (30, 70)
 SHRINK = 20                 # pseudo-observations pulling analog stats to the base rate
-DIR_THRESHOLD = 5           # |P(up) - 50| below this -> no direction ("incerta")
 KEY_EVENTS = re.compile(r"CPI|PCE|Non-Farm|NFP|Federal Funds Rate|Rate Decision|FOMC Statement|Press Conference", re.I)
 MONTHS_IT = ["gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"]
 HISTORY_MAX = 300
@@ -137,18 +133,22 @@ def _levels(tfs: dict, price: float) -> tuple[list, list]:
 
 
 def _drivers(tfs: dict) -> list[dict]:
+    """The two inputs of the model, with their effect on P(up) in percentage points."""
+    f = {x.get("id"): x for x in tfs.get("D", {}).get("factors", [])}
+    full = daily_p_up(list(f.values()))
+    if full is None:
+        return []
     out = []
-    for tf, mult in (("W", 1.0), ("D", 0.8)):
-        for f in tfs.get(tf, {}).get("factors", []):
-            if f.get("vote"):
-                out.append({"tf": tf, "label": f["label"], "vote": f["vote"], "why": f["why"],
-                            "impact": round(abs(f["vote"]) * f["weight"] * mult, 2)})
-    out.sort(key=lambda d: -d["impact"])
-    seen, top = set(), []
-    for d in out:                      # one line per factor (the stronger timeframe wins)
-        if d["label"] not in seen:
-            seen.add(d["label"]); top.append(d)
-    return top[:5]
+    for fid, texts in (("structure", {-1: "Ultima rottura Daily ribassista: storicamente segue più spesso un rimbalzo",
+                                      1: "Ultima rottura Daily rialzista: storicamente il rialzo rallenta"}),
+                       ("momentum", {-1: "Prezzo sotto le medie Daily: frena il rialzo",
+                                     1: "Prezzo sopra le medie Daily: sostiene il rialzo"})):
+        v = f[fid]["vote"]
+        if v:
+            without = daily_p_up([{**x, "vote": 0} if x["id"] == fid else x for x in f.values() if x.get("id")])
+            out.append({"tf": "D", "label": f[fid]["label"], "effect": round(full - without, 1),
+                        "why": f"{texts[1 if v > 0 else -1]}. {f[fid]['why']}"})
+    return sorted(out, key=lambda d: -abs(d["effect"]))
 
 
 def _fmt(p: float) -> str:
@@ -164,13 +164,13 @@ def build(weekly_all: list[dict], weekly_closed: list[dict], tfs: dict, calendar
     # The set-up is the one at the last week BEFORE the target: the target week's own
     # forming candle must not count as "last week". (+DAY: a bar may be stamped on Sunday.)
     an = analogs([c for c in weekly_all if week_start(c["t"] + DAY) < start])
-    sw = tfs.get("W", {}).get("score", 0.0)
-    sd = tfs.get("D", {}).get("score", 0.0)
-    s = 0.6 * sw + 0.4 * sd
-    p_model = 50 + 20 * s
-    p_up = 0.5 * an["p_up"] + 0.5 * p_model if an else p_model
+    horizon = max(0.02, min(1.0, (end - now) / WEEK_LEN))        # share of the week still to trade
+    fade = math.sqrt(horizon)                                    # less time left -> closer to 50/50
+    p_model = daily_p_up(tfs.get("D", {}).get("factors", []))
+    base_up = round(50 + (BASE["D"] - 50) * fade)
+    p_up = 50 + ((p_model if p_model is not None else BASE["D"]) - 50) * fade
     p_up = round(max(P_CAP[0], min(P_CAP[1], p_up)))
-    direction = "bullish" if p_up >= 50 + DIR_THRESHOLD else "bearish" if p_up <= 50 - DIR_THRESHOLD else "neutral"
+    direction = call_direction(p_up) if p_model is not None else "neutral"
     prob = p_up if direction == "bullish" else 100 - p_up if direction == "bearish" else max(p_up, 100 - p_up)
 
     events = [{"t": e["t"], "title": e["title"]} for e in (calendar or []) if now < e["t"] <= end]
@@ -180,7 +180,6 @@ def build(weekly_all: list[dict], weekly_closed: list[dict], tfs: dict, calendar
     vol = None
     sig = weekly_sigma(weekly_closed)
     if sig:
-        horizon = max(0.02, min(1.0, (end - now) / WEEK_LEN))    # share of the week still to trade
         sh = sig * math.sqrt(horizon) * boost
         vol = {"sigma_week_pct": round(sig * 100, 2), "horizon_weeks": round(horizon, 2),
                "event_boost": boost > 1,
@@ -196,8 +195,8 @@ def build(weekly_all: list[dict], weekly_closed: list[dict], tfs: dict, calendar
     if vol:
         lo68, hi68 = vol["range68"]
         if direction == "neutral":
-            scenarios.append({"kind": "main", "dir": "neutral", "prob": prob,
-                              "text": f"Settimana senza direzione netta: probabile oscillazione tra {_fmt(lo68)} e {_fmt(hi68)}."})
+            scenarios.append({"kind": "main", "dir": "neutral", "prob": 68,
+                              "text": f"Nessun vantaggio in una direzione: chiusura probabile tra {_fmt(lo68)} e {_fmt(hi68)}."})
             if below:
                 scenarios.append({"kind": "alt", "dir": "bearish", "prob": None,
                                   "text": f"Rottura sotto {_fmt(below[0]['low'])} ({below[0]['type']} {below[0]['tf']}): "
@@ -217,7 +216,7 @@ def build(weekly_all: list[dict], weekly_closed: list[dict], tfs: dict, calendar
             inv = (inv_zone[0]["high"] if bull else inv_zone[0]["low"]) if inv_zone else (lo68 if bull else hi68)
             word, opp = ("rialzo", "ribasso") if bull else ("ribasso", "rialzo")
             scenarios.append({"kind": "main", "dir": direction, "prob": prob,
-                              "text": f"Prosecuzione al {word} verso {_fmt(tgt)}"
+                              "text": f"Chiusura in {word}, spazio verso {_fmt(tgt)}"
                                       + (f" ({tgt_zone[0]['type']} {tgt_zone[0]['tf']})" if tgt_zone else " (limite del range 68%)") + "."})
             scenarios.append({"kind": "alt", "dir": "bearish" if bull else "bullish", "prob": 100 - prob,
                               "text": f"Se il prezzo chiude {'sotto' if bull else 'sopra'} {_fmt(inv)} lo scenario cambia: "
@@ -226,9 +225,8 @@ def build(weekly_all: list[dict], weekly_closed: list[dict], tfs: dict, calendar
     return {
         "week_start": start, "week_end": end, "label": week_label(start),
         "made_at": now_iso(), "ref_price": round(price, 2), "in_progress": now >= start,
-        "direction": direction, "p_up": p_up, "probability": prob,
-        "components": {"analogs": an,
-                       "model": {"p_up": round(p_model, 1), "score_w": sw, "score_d": sd}},
+        "direction": direction, "p_up": p_up, "probability": prob, "base_up": base_up,
+        "components": {"analogs": an, "model": {"p_up": round(p_model, 1)} if p_model is not None else None},
         "volatility": vol,
         "levels": {"resistance": above, "support": below},
         "scenarios": scenarios,
@@ -251,7 +249,7 @@ def update_history(history, forecast: dict | None, weekly_closed: list[dict]) ->
             by_week[forecast["week_start"]] = {
                 "week_start": forecast["week_start"], "label": forecast["label"], "made_at": forecast["made_at"],
                 "ref_price": forecast["ref_price"], "direction": forecast["direction"],
-                "probability": forecast["probability"],
+                "probability": forecast["probability"], "p_up": forecast["p_up"], "base_up": forecast["base_up"],
                 "range68": (forecast.get("volatility") or {}).get("range68"), "outcome": None}
     for e in by_week.values():
         if e.get("outcome") is not None:
@@ -262,6 +260,9 @@ def update_history(history, forecast: dict | None, weekly_closed: list[dict]) ->
         close = wk[-1]["c"]
         e["close"] = round(close, 2)
         ref = e.get("ref_price") or 0
+        if ref and isinstance(e.get("p_up"), (int, float)) and isinstance(e.get("base_up"), (int, float)):
+            y = 100 if close > ref else 0
+            e["brier"] = [round(((p - y) / 100) ** 2, 4) for p in (e["p_up"], e["base_up"])]
         if e["direction"] == "neutral" or not ref:
             e["outcome"] = "skip"
         else:
@@ -272,7 +273,11 @@ def update_history(history, forecast: dict | None, weekly_closed: list[dict]) ->
     entries = sorted(by_week.values(), key=lambda e: e["week_start"])[-HISTORY_MAX:]
     ev = [e for e in entries if e.get("outcome") in ("hit", "miss")]
     rg = [e for e in entries if isinstance(e.get("in_range68"), bool)]
+    br = [e["brier"] for e in entries if isinstance(e.get("brier"), list) and len(e["brier"]) == 2]
+    ref_b = sum(b for _, b in br)
     stats = {"evaluated": len(ev),
+             "prob_checked": len(br),
+             "skill_pct": round(100 * (1 - sum(a for a, _ in br) / ref_b), 1) if ref_b else None,
              "accuracy": round(sum(e["outcome"] == "hit" for e in ev) / len(ev) * 100) if ev else None,
              "range_checked": len(rg),
              "in_range68_pct": round(sum(e["in_range68"] for e in rg) / len(rg) * 100) if rg else None}

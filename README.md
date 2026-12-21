@@ -1,6 +1,6 @@
 # Overmind — XAUUSD
 
-Strumento personale di analisi dell'oro: bias Weekly / Daily / H4, confidenza % trasparente,
+Strumento personale di analisi dell'oro: bias Weekly / Daily / H4, probabilità misurate con un backtest,
 zone SMC (order block, FVG, liquidità), macro (FRED), posizionamento dei fondi (CFTC COT)
 e spiegazione in italiano generata da Gemini. Costo: zero.
 
@@ -34,7 +34,7 @@ Apri http://127.0.0.1:8765
 | `TWELVEDATA_API_KEY` | twelvedata.com (piano Basic gratuito) | no (prezzi spot) |
 
 Senza una chiave il sito funziona lo stesso: la fonte risulta "Non configurata" nel banner
-e i fattori corrispondenti vengono esclusi (la confidenza scende di conseguenza).
+e i fattori corrispondenti vengono esclusi (l'accordo tra i fattori scende di conseguenza).
 
 ## Messa online
 
@@ -79,24 +79,45 @@ Sezione separata del sito (`#previsioni`), calcolata in `engine/forecast.py`.
 Da lunedì a venerdì (fino alla chiusura delle 21:00 UTC) mostra la settimana in corso, aggiornata a ogni
 analisi con un range che si stringe verso venerdì; dalla chiusura in poi passa alla settimana successiva.
 
-- **Probabilità di rialzo** = 50% analoghi storici + 50% modello Overmind, limitata a 30–70%.
-  - *Analoghi*: settimane degli ultimi ~10 anni con lo stesso assetto (prezzo vs media a 20
-    settimane, momentum a 4 settimane, direzione dell'ultima settimana) → quante volte la
-    settimana dopo ha chiuso in rialzo (corretto verso la media se il campione è piccolo).
-  - *Modello*: punteggi Weekly e Daily (macro, COT, struttura, momentum).
-  - Sotto il 55% in una direzione la settimana è "incerta".
+- **Probabilità di rialzo** = modello di prezzo Daily (`engine/calibration.py`): ultima rottura di struttura, letta
+  al contrario, più momentum. Si avvicina al 50% man mano che la settimana finisce.
+  - Da 57% in su la settimana è "rialzista", da 45% in giù "ribassista", altrimenti "equilibrata"
+    (la frequenza normale di rialzo è 55%, quindi un segnale ribassista è raro).
+  - *Analoghi storici*, macro e COT sono solo contesto: nel backtest peggioravano la previsione.
 - **Range 68% / 95%** dalla volatilità settimanale dell'ultimo anno, allargato del 15% se in
   calendario ci sono CPI, PCE, NFP o decisioni Fed.
 - **Scenari** con livelli dalle zone W/D, fattori principali, eventi in arrivo, lettura IA.
 - **Track record**: conta l'ultima previsione fatta prima dell'apertura della settimana, congelata e
-  verificata alla chiusura (direzione corretta e chiusura dentro il range 68%) in `site/data/forecast_history.json`.
+  verificata alla chiusura (direzione, chiusura dentro il range 68% e confronto
+  con la semplice frequenza storica) in `site/data/forecast_history.json`.
 
-## Come si legge la confidenza
+## Quadro, accordo e probabilità
 
-Ogni fattore vota da −2 a +2 con un peso diverso per timeframe (vedi `engine/scoring.py`).
-`confidenza = copertura dati × (60% accordo tra i fattori + 40% forza dei voti)`.
-Sotto il 40% il sito mostra "segnali in conflitto". Finché il track record non è abbastanza
-lungo, la % misura l'accordo tra i fattori, non una probabilità di successo.
+- **Quadro** (rialzista/ribassista): somma dei voti dei fattori, da −2 a +2 (`engine/scoring.py`). Descrive la situazione.
+- **Accordo tra i fattori** (prima chiamato "confidenza"): `copertura dati × (60% accordo + 40% forza)`.
+  Non è una probabilità.
+- **Probabilità di rialzo**: misurata sullo storico (`engine/calibration.py`). Solo il Daily ha un vantaggio, piccolo;
+  Weekly e H4 mostrano la frequenza normale e il sito scrive "nessun vantaggio".
+
+## Backtest
+
+```bash
+python -m research.fetch_history
+python -m research.backtest
+python -m research.robustness
+python -m research.forecast_check
+```
+
+Walk-forward 2009–2026 (H4: solo 2025–2026) con le stesse funzioni del motore e i dati visibili solo dalla loro data di
+pubblicazione. Confronto con la frequenza storica di rialzo, non con il 50%. Risultati di dicembre 2026:
+
+- Il punteggio complessivo non batte la frequenza storica su nessun timeframe, nemmeno quando l'accordo è alto.
+- Struttura Daily: seguirla rende meno della media in entrambi i periodi (t −1,7 e −2,0) e in 15 anni su 18. Usata al
+  contrario insieme al momentum migliora la previsione dell'1% circa (Brier, dal 2018). Con le date mescolate il caso
+  fa altrettanto bene 1 volta su 120.
+- Vecchia formula settimanale: −1,5% rispetto alla frequenza storica. Nuova: +1,0% (t 1,5: incoraggiante, non provato).
+- Range settimanali: 69,7% delle chiusure nel range 68%, 92,7% nel range 95%.
+- Limiti: future GC=F, costi di trading esclusi, fattore "notizia recente" non testabile (manca un archivio gratuito).
 
 ## Sicurezza (cosa è stato fatto e testato)
 

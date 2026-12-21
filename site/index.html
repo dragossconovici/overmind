@@ -54,12 +54,12 @@
   <div id="view-analisi" class="view">
     <section class="panel hero">
       <div class="hero-text">
-        <div class="eyebrow">Verdetto di Overmind <span id="updated" class="stamp"></span></div>
+        <div class="eyebrow">Quadro di Overmind <span id="updated" class="stamp"></span></div>
         <h1 id="verdict" class="verdict">—</h1>
         <p id="ai-summary" class="lead"></p>
         <div id="brk-alert" class="brk-alert hidden"></div>
       </div>
-      <div id="gauges" class="gauges" aria-label="Confidenza per timeframe"></div>
+      <div id="gauges" class="gauges" aria-label="Probabilità di rialzo per timeframe"></div>
     </section>
 
     <section id="tf-cards" class="cards" aria-label="Dettaglio per timeframe"></section>
@@ -69,7 +69,9 @@
       <div id="breaks" class="brk-grid"></div>
       <p class="note">BOS = rottura nella direzione del trend (continuazione). CHoCH = rottura contro il trend
       (cambio di carattere: il movimento può invertire da rialzista a ribassista o viceversa).
-      Conta solo la chiusura della candela oltre l'ultimo massimo o minimo di swing, non la semplice spike.</p>
+      Conta solo la chiusura della candela oltre l'ultimo massimo o minimo di swing, non la semplice spike.
+      Attenzione: nel backtest dal 2009 seguire l'ultima rottura Daily per 5 giorni ha reso meno della media; dopo quelle
+      ribassiste l'oro è salito nel 59% circa dei casi. Usale come mappa dei livelli, non come segnale di direzione.</p>
     </section>
 
     <section class="panel">
@@ -168,8 +170,7 @@
   </section>
 
   <p class="disclaimer">Strumento personale di analisi. Non è una consulenza finanziaria né un segnale operativo.
-  Le percentuali misurano l'accordo tra i fattori e le frequenze storiche, non la probabilità di guadagno,
-  finché il track record non le calibra.</p>
+  Le probabilità vengono da un backtest 2009–2026: sono frequenze storiche con un vantaggio piccolo, non una garanzia di guadagno.</p>
 </main>
 <script src="vendor/lightweight-charts.js"></script>
 <script src="app.js"></script>

@@ -117,7 +117,7 @@
     const biases = ["W", "D", "H4"].map((tf) => tfs[tf] && tfs[tf].bias);
     if (biases.every((b) => b && b === biases[0]) && biases[0] !== "neutral") {
       const [label, cls] = biasOf(biases[0]);
-      h1.append(el("span", { class: cls }, label), " su tutti i timeframe");
+      h1.append("Quadro ", el("span", { class: cls }, label.toLowerCase()), " su tutti i timeframe");
     } else {
       ["W", "D", "H4"].forEach((tf, i) => {
         const t = tfs[tf];
@@ -129,15 +129,26 @@
     }
     const ai = d.ai && typeof d.ai === "object" ? d.ai : null;
     $("ai-summary").textContent = ai && str(ai.summary) ? str(ai.summary) :
-      "Spiegazione testuale non disponibile in questo aggiornamento: bias, confidenza e zone sono comunque calcolati dal motore.";
+      "Spiegazione testuale non disponibile in questo aggiornamento: quadro, probabilità e zone sono comunque calcolati dal motore.";
     $("updated").textContent = "· " + fmtTime(d.generated_at);
 
     const g = clear($("gauges"));
     for (const tf of ["W", "D", "H4"]) {
       const t = tfs[tf];
-      const [label, cls] = biasOf(t && t.bias);
-      g.append(gauge(t ? t.confidence : 0, cls, t ? `${Math.round(num(t.confidence) ?? 0)}%` : "—", "CONFIDENZA", TF_NAMES[tf], t ? label : "n/d"));
+      const p = probOf(t);
+      g.append(p ? gauge(p.up, p.cls, p.up + "%", "RIALZO", TF_NAMES[tf], p.label) : gauge(0, "neutral", "—", "RIALZO", TF_NAMES[tf], "n/d"));
     }
+  }
+
+  // Measured probability (engine/calibration.py): only edge === true is a signal, otherwise it is the base rate.
+  function probOf(t) {
+    const p = t && t.probability;
+    if (!p || typeof p !== "object" || num(p.p_up) === null) return null;
+    const up = Math.round(Math.max(0, Math.min(100, p.p_up)));
+    const edge = p.edge === true, dir = edge ? p.direction : "neutral";
+    return { up, edge, base: num(p.base), horizon: num(p.horizon), note: str(p.note),
+      cls: dir === "bullish" ? "bull" : dir === "bearish" ? "bear" : "neutral",
+      label: !edge ? "Nessun vantaggio" : dir === "bullish" ? "Favorevole" : dir === "bearish" ? "Sfavorevole" : "Equilibrato" };
   }
 
   // ------------------------------------------------------------ cards
@@ -149,13 +160,17 @@
       if (!t) { box.append(el("div", { class: "panel" }, el("div", { class: "tf" }, TF_NAMES[tf]), "Dati non disponibili")); continue; }
       const [label, cls] = biasOf(t.bias);
       const conf = Math.max(0, Math.min(100, num(t.confidence) ?? 0));
-      const bar = el("i"); bar.style.width = conf + "%";
+      const p = probOf(t);
+      const bar = el("i"); bar.style.width = (p ? p.up : 0) + "%";
       const card = el("div", { class: "panel" },
         el("div", { class: "card-top" }, el("span", { class: "tf" }, TF_NAMES[tf]), el("span", { class: "bias " + cls }, label)),
         el("div", { class: "ctx" }, str(t.context)),
-        el("div", { class: "conf-row" }, el("span", null, "Confidenza"), el("b", null, conf + "%")),
+        el("div", { class: "conf-row" }, el("span", null, `Rialzo dopo ${(p && p.horizon) ?? "—"} candele`),
+          el("b", { class: p ? p.cls : "" }, p ? `${p.up}%` : "—")),
         el("div", { class: "meter" }, bar),
-        t.conflict ? el("span", { class: "conflict" }, "Segnali in conflitto · confidenza bassa") : null);
+        p ? el("div", { class: "muted small" }, (p.edge && p.base !== null ? `Frequenza normale: ${p.base}%. ` : "") + p.note) : null,
+        el("div", { class: "conf-row" }, el("span", null, "Accordo tra i fattori"), el("b", null, conf + "%")),
+        t.conflict ? el("span", { class: "conflict" }, "Fattori in disaccordo") : null);
       const z = t.zone_of_interest;
       if (z && num(z.low) !== null) {
         card.append(el("div", { class: "zoi" }, el("div", { class: "zl" }, "Zona di interesse"),
@@ -184,7 +199,7 @@
     const c = t.components || {};
     det.append(el("p", { class: "muted small" },
       `Accordo ${Math.round((num(c.agreement) ?? 0) * 100)}% · Forza ${Math.round((num(c.strength) ?? 0) * 100)}% · ` +
-      `Copertura dati ${Math.round((num(c.coverage) ?? 0) * 100)}%. Confidenza = copertura × (60% accordo + 40% forza).`));
+      `Copertura dati ${Math.round((num(c.coverage) ?? 0) * 100)}%. Descrive quanto i fattori concordano, non quanto è probabile la direzione.`));
     const pd = t.analysis && t.analysis.premium_discount;
     if (pd) det.append(el("p", { class: "muted small" }, `Range ${fmt(pd.range_low)} – ${fmt(pd.range_high)}: prezzo in ${str(pd.label)}.`));
     return det;
@@ -195,7 +210,7 @@
     const box = clear($("ai"));
     const ai = d.ai;
     if (!ai || typeof ai !== "object") {
-      emptyNote(box, "Spiegazione IA non disponibile in questo aggiornamento. Bias, confidenza e zone sono comunque calcolati dal motore e validi.");
+      emptyNote(box, "Spiegazione IA non disponibile in questo aggiornamento. Quadro, probabilità e zone sono comunque calcolati dal motore e validi.");
       return;
     }
     for (const tf of ["W", "D", "H4"]) if (str(ai[tf])) box.append(el("p", { class: "ai-tf" }, el("b", null, TF_NAMES[tf].toUpperCase()), str(ai[tf])));
@@ -317,7 +332,7 @@
         const confirmed = !choch && prev && prev.type === "CHoCH" && prev.dir === last.dir;
         const title = choch ? `Cambio di tendenza: da ${other} a ${dirTxt}` :
           confirmed ? `Inversione ${dirTxt} confermata` : `Continuazione ${dirTxt}`;
-        const note = choch ? `Da confermare: serve un BOS ${dirTxt}, cioè una nuova chiusura oltre lo swing successivo.` :
+        const note = choch ? `Per la conferma serve un BOS ${dirTxt}, cioè una nuova chiusura oltre lo swing successivo.` :
           confirmed ? "Al CHoCH è seguito un BOS nella stessa direzione: il nuovo trend è confermato." :
           `Il trend ${dirTxt} prosegue.`;
         col.append(el("div", { class: `brk-last ${cls}${choch ? " choch" : ""}` },
@@ -506,11 +521,13 @@
       const s = tr[tf]; if (!s) continue;
       tbody.append(el("tr", null, el("td", null, TF_NAMES[tf]),
         el("td", { class: "num" }, num(s.accuracy) === null ? "—" : s.accuracy + "%"),
-        el("td", { class: "num muted" }, `${num(s.evaluated) ?? 0} valutate · ${num(s.pending) ?? 0} in attesa`)));
+        el("td", { class: "num muted" }, num(s.always_up) === null ? "—" : s.always_up + "%"),
+        el("td", { class: "muted small" }, `${num(s.evaluated) ?? 0} valutate · ${num(s.pending) ?? 0} in attesa`)));
     }
-    box.append(el("table", null, el("thead", null, el("tr", null, el("th", null, "TF"), el("th", null, "Bias corretti"), el("th", null, "Campione"))), tbody));
-    box.append(el("p", { class: "note" }, "Una previsione è corretta se, dopo 4 candele Weekly / 5 Daily / 6 H4, " +
-      "il prezzo si è mosso nella direzione del bias. Servono almeno 30–50 previsioni per un giudizio affidabile."));
+    box.append(el("table", null, el("thead", null, el("tr", null, el("th", null, "TF"), el("th", null, "Quadro corretto"), el("th", null, "Sempre rialzo"), el("th", null, "Campione"))), tbody));
+    box.append(el("p", { class: "note" }, "Corretto = dopo 4 candele Weekly / 5 Daily / 6 H4 il prezzo si è mosso nella direzione del quadro. " +
+      "«Sempre rialzo» è il risultato di chi avesse detto rialzo ogni volta: se il quadro non lo supera, non aggiunge nulla. " +
+      "Verifiche vicine si sovrappongono, quindi il campione reale è più piccolo di quello indicato."));
   }
 
   function renderSources(d) {
@@ -547,18 +564,20 @@
     const dir = Object.hasOwn(BIAS, f.direction) ? f.direction : "neutral";
     const [label, cls] = biasOf(dir);
     const prob = Math.round(num(f.probability) ?? 50);
-    if (dir === "neutral") h1.append("Settimana ", el("span", { class: cls }, "incerta"), ": nessuna direzione netta");
+    if (dir === "neutral") h1.append("Settimana ", el("span", { class: cls }, "equilibrata"), ": nessun vantaggio netto");
     else h1.append("Settimana ", el("span", { class: cls }, label.toLowerCase()), ` · ${prob}% di probabilità`);
     $("fc-week").textContent = `${whenLabel}: ${str(f.label)} · prezzo di riferimento ${fmt(num(f.ref_price))}. ` +
-      (dir === "neutral" ? "Modello macro/strutturale e statistiche storiche si contraddicono." :
-        `Probabilità che la settimana chiuda ${dir === "bullish" ? "sopra" : "sotto"} il prezzo attuale.`);
+      (dir === "neutral" ? "La probabilità è troppo vicina alla normalità per indicare una direzione." :
+        `Probabilità che la settimana chiuda ${dir === "bullish" ? "sopra" : "sotto"} il prezzo attuale.`) +
+      (num(f.base_up) === null ? "" : ` Frequenza normale di rialzo: ${f.base_up}%.`);
     $("fc-made").textContent = "· " + fmtTime(f.made_at);
     const up = Math.max(0, Math.min(100, num(f.p_up) ?? 50));
     const b = el("div", { class: "b" }), u = el("div", { class: "u" });
     b.style.width = (100 - up) + "%"; u.style.width = up + "%";
     tug.append(el("div", { class: "tug-bar" }, b, u, el("div", { class: "tug-mid" })),
       el("div", { class: "tug-legend" }, el("span", { class: "bear" }, `▼ Ribasso ${100 - up}%`), el("span", { class: "bull" }, `Rialzo ${up}% ▲`)));
-    g.append(gauge(prob, cls, prob + "%", "PROBABILITÀ", whenLabel, dir === "neutral" ? "Incerta" : label));
+    g.append(gauge(dir === "neutral" ? up : prob, cls, (dir === "neutral" ? Math.round(up) : prob) + "%",
+      dir === "bearish" ? "RIBASSO" : "RIALZO", whenLabel, dir === "neutral" ? "Equilibrata" : label));
   }
 
   function renderFcChart() {
@@ -673,8 +692,8 @@
     box.classList.remove("hidden");
     const r68 = arr(v.range68), r95 = arr(v.range95);
     box.append(
-      stat("Range probabile 68%", `${fmt(num(r68[0]), 0)} – ${fmt(num(r68[1]), 0)}`, "chiusura della settimana"),
-      stat("Range estremo 95%", `${fmt(num(r95[0]), 0)} – ${fmt(num(r95[1]), 0)}`, "solo 1 settimana su 20 fuori"),
+      stat("Range probabile 68%", `${fmt(num(r68[0]), 0)} – ${fmt(num(r68[1]), 0)}`, "nel backtest dentro il 70% delle chiusure"),
+      stat("Range estremo 95%", `${fmt(num(r95[0]), 0)} – ${fmt(num(r95[1]), 0)}`, "nel backtest dentro il 93% delle chiusure"),
       stat("Escursione tipica", num(v.typical_range_usd) === null ? "—" : `${fmt(v.typical_range_usd, 0)} $`,
         num(v.typical_range_pct) === null ? "" : `massimo–minimo, ${fmt(v.typical_range_pct, 1)}% (mediana 26 sett.)`),
       stat("Volatilità settimanale", `${fmt(num(v.sigma_week_pct), 2)}%`,
@@ -699,17 +718,18 @@
     const box = clear($("fc-drivers"));
     const f = forecast();
     const dr = f ? arr(f.drivers) : [];
-    if (!dr.length) { emptyNote(box, "Nessun fattore con voto netto."); return; }
+    if (!dr.length) { emptyNote(box, "Nessun fattore si discosta dalla normalità: vale la frequenza storica."); return; }
     dr.forEach((x) => {
-      const v = num(x.vote) ?? 0;
+      const v = num(x.effect) ?? 0;
       box.append(el("div", { class: "drv" },
         el("span", { class: "drv-l" }, str(x.label), el("span", { class: "tag" }, str(x.tf))),
-        el("span", { class: "drv-v " + (v > 0 ? "bull" : v < 0 ? "bear" : "neutral") }, (v > 0 ? "+" : "") + v + (v > 0 ? " rialzista" : v < 0 ? " ribassista" : "")),
+        el("span", { class: "drv-v " + (v > 0 ? "bull" : v < 0 ? "bear" : "neutral") }, (v > 0 ? "+" : "") + fmt(v, 1) + " punti"),
         el("span", { class: "drv-w" }, str(x.why))));
     });
     const m = f.components && f.components.model;
-    if (m) box.append(el("p", { class: "note" }, `Modello Overmind (macro, COT, struttura, momentum di Weekly e Daily): ` +
-      `probabilità di rialzo ${fmt(num(m.p_up), 0)}%. Pesa per metà nella previsione finale.`));
+    if (m) box.append(el("p", { class: "note" }, `Modello di prezzo Daily: rialzo a 5 giorni ${fmt(num(m.p_up), 0)}%, avvicinato al 50% ` +
+      "man mano che la settimana finisce. I punteggi con macro e COT non entrano: nel backtest dal 2018 peggioravano la previsione. " +
+      "Il vantaggio misurato è piccolo (circa 1%) e sulle settimane va ancora confermato dal track record."));
   }
 
   function renderFcAnalogs() {
@@ -725,7 +745,7 @@
     arr(a.state).forEach((s) => ul.append(el("li", null, str(s))));
     box.append(el("div", { class: "stat-l" }, "Assetto attuale"), ul,
       el("p", { class: "note" }, `Variazione mediana della settimana successiva: ${pct(num(a.median_ret_pct))}. ` +
-        `Dopo la correzione per campione piccolo: ${fmt(num(a.p_up), 0)}% di rialzo. Pesa per metà nella previsione finale.`));
+        `Dopo la correzione per campione piccolo: ${fmt(num(a.p_up), 0)}% di rialzo. Solo informativo: nel backtest non migliorava la previsione, quindi non ne fa parte.`));
   }
 
   function renderFcEvents() {
@@ -758,14 +778,16 @@
     const st = tr && tr.stats ? tr.stats : {};
     box.append(el("div", { class: "stats two" },
       stat("Direzione corretta", num(st.accuracy) === null ? "—" : st.accuracy + "%", `${num(st.evaluated) ?? 0} settimane valutate`),
-      stat("Chiusura nel range 68%", num(st.in_range68_pct) === null ? "—" : st.in_range68_pct + "%", "ideale ≈ 68% se il range è calibrato")));
+      stat("Chiusura nel range 68%", num(st.in_range68_pct) === null ? "—" : st.in_range68_pct + "%", "ideale ≈ 68% se il range è calibrato"),
+      stat("Meglio della frequenza storica", num(st.skill_pct) === null ? "—" : (st.skill_pct > 0 ? "+" : "") + fmt(st.skill_pct, 1) + "%",
+        `${num(st.prob_checked) ?? 0} settimane con il nuovo modello`)));
     const recent = tr ? arr(tr.recent) : [];
     if (recent.length) {
       const tbody = el("tbody");
       recent.slice().reverse().forEach((e) => {
         const [label, cls] = biasOf(e.direction);
         tbody.append(el("tr", null, el("td", null, str(e.label)),
-          el("td", null, el("span", { class: cls }, e.direction === "neutral" ? "Incerta" : label), num(e.probability) !== null ? el("span", { class: "muted num" }, ` ${e.probability}%`) : null),
+          el("td", null, el("span", { class: cls }, e.direction === "neutral" ? "Equilibrata" : label), num(e.probability) !== null ? el("span", { class: "muted num" }, ` ${e.probability}%`) : null),
           el("td", { class: "num" }, fmt(num(e.ref_price)) + " → " + fmt(num(e.close))),
           el("td", null, e.outcome === "hit" ? el("span", { class: "bull" }, "✓ corretta") : e.outcome === "miss" ? el("span", { class: "bear" }, "✗ errata") : el("span", { class: "muted" }, "non valutata")),
           el("td", { class: "muted" }, e.in_range68 === true ? "nel range" : e.in_range68 === false ? "fuori range" : "")));

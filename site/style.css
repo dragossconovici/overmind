@@ -221,7 +221,7 @@ tr.next td:first-child { box-shadow: inset 2px 0 0 var(--gold); }
 
 .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
 .stats .panel { margin: 0; padding: 16px 18px; }
-.stats.two { grid-template-columns: repeat(2, minmax(0, 260px)); margin-bottom: 14px; }
+.stats.two { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom: 14px; }
 .stats.two .panel { background: var(--panel-2); }
 .stat-l { font: 10.5px var(--mono); letter-spacing: .2em; text-transform: uppercase; color: var(--muted); }
 .stat-v { font: 600 19px/1.35 var(--mono); color: var(--gold-hi); margin: 6px 0 2px; }

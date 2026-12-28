@@ -48,6 +48,9 @@ e i fattori corrispondenti vengono esclusi (l'accordo tra i fattori scende di co
    Build command: *(vuoto)* · Output directory: `site`.
 5. L'Action controlla ogni 15 minuti: fa l'analisi completa ogni ~4 ore e circa 20 minuti
    dopo ogni notizia USD ad alto impatto; altrimenti termina in pochi secondi senza pubblicare.
+6. **Timer affidabile (consigliato):** il cron di GitHub salta molti avvii. Crea un Worker Cloudflare
+   separato (`overmind-timer`) con il codice di `scheduler/worker.js`, cron `*/15 * * * *` e il secret
+   `GH_TOKEN`: token GitHub *fine-grained*, solo questo repository, solo permesso Actions read/write.
 
 ## Eventi ad alto impatto
 

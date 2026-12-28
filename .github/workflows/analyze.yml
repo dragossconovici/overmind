@@ -4,9 +4,15 @@ on:
   schedule:
     # Check every 15 min (free on a public repo). The engine exits in seconds unless a
     # high-impact event was just released (re-analysis ~20 min after it) or the last full
-    # analysis is ~4h old. GitHub may delay scheduled runs by a few minutes.
-    - cron: "*/15 * * * *"
-  workflow_dispatch: {}
+    # analysis is ~4h old. GitHub skips many scheduled runs, so the main clock is the
+    # Cloudflare Worker in scheduler/worker.js; this cron (off the busy :00/:15 marks) is the backup.
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+    inputs:
+      auto:
+        description: "Lavora solo se serve (usato dal timer Cloudflare)"
+        type: boolean
+        default: false
 
 # Least privilege: the job can only write repository contents (to commit the new data).
 permissions:
@@ -36,9 +42,10 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
-        # Scheduled runs use --auto (work only when needed); manual runs always do a full analysis.
+          AUTO: ${{ github.event_name == 'schedule' || inputs.auto }}
+        # Timed runs use --auto (work only when needed); manual runs do a full analysis by default.
         run: |
-          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then python3 -m engine.run --auto; else python3 -m engine.run; fi
+          if [ "$AUTO" = "true" ]; then python3 -m engine.run --auto; else python3 -m engine.run; fi
 
       # Safety net: refuse to publish if any secret value ended up in the output files.
       - name: Secret leak check

@@ -58,34 +58,39 @@
   function emptyNote(box, text) { box.append(el("p", { class: "muted" }, text)); }
 
   // ------------------------------------------------------------ banner / status
-  function renderBanner(problems, severe) {
+  function renderBanner(problems, notes, severe) {
     const b = clear($("banner"));
-    if (!problems.length) { b.classList.add("hidden"); return; }
+    if (!problems.length && !notes.length) { b.classList.add("hidden"); return; }
     b.classList.remove("hidden");
     b.classList.toggle("down", severe);
     b.append(el("b", null, severe ? "⚠ Il sito non funziona correttamente" : "⚠ Funzionamento parziale"));
-    const ul = el("ul");
-    problems.forEach((p) => ul.append(el("li", null, p)));
-    b.append(ul);
+    const list = (items) => {
+      const ul = el("ul");
+      items.forEach((p) => ul.append(el("li", null, p)));
+      b.append(ul);
+    };
+    if (problems.length) list(problems);
+    if (problems.length && notes.length) b.append(el("b", null, "Avvisi minori (non bloccano l'analisi)"));
+    if (notes.length) list(notes);
   }
 
   function collectProblems(d) {
-    const problems = [];
+    const problems = [], notes = [];
     let severe = false;
     const h = ago(d.generated_at);
     if (h === null || h > STALE_HOURS) {
       severe = true;
       problems.push(`Dati non aggiornati da ${h === null ? "?" : Math.round(h)} ore: l'esecuzione automatica ` +
-        "(GitHub Actions) potrebbe essere ferma o fallita.");
+        "(GitHub Actions) è in ritardo, ferma o fallita.");
     }
     if (d.analysis_stale) {
       severe = true;
       problems.push(`Prezzi non disponibili: mostro l'ultima analisi valida del ${fmtTime(d.analysis_time)}.`);
     }
     arr(d.sources).forEach((s) => {
-      if (s && s.status && s.status !== "ok") problems.push(`${str(s.label)}: ${str(s.message) || (Object.hasOwn(STATUS_IT, s.status) ? STATUS_IT[s.status] : "stato sconosciuto")}`);
+      if (s && s.status && s.status !== "ok") (s.status === "down" ? problems : notes).push(`${str(s.label)}: ${str(s.message) || (Object.hasOwn(STATUS_IT, s.status) ? STATUS_IT[s.status] : "stato sconosciuto")}`);
     });
-    return { problems, severe };
+    return { problems, notes, severe };
   }
 
   function renderStatus(d, severe) {
@@ -812,7 +817,7 @@
   function render(d) {
     data = d;
     $("price").textContent = num(d.price) !== null ? fmt(d.price) : "—";
-    const { problems, severe } = collectProblems(d);
+    const { problems, notes, severe } = collectProblems(d);
     // Each section is isolated: malformed data in one part can't blank the whole page.
     const sections = {
       "Verdetto": renderHero, "Bias per timeframe": renderCards, "Rotture": renderBreaks, "Avviso rotture": renderBreakAlert, "Spiegazione IA": renderAI, "Macro": renderMacro,
@@ -826,7 +831,7 @@
     for (const [name, fn] of Object.entries(sections)) {
       try { fn(d); } catch (e) { broken = true; problems.push(`Sezione "${name}" non visualizzabile: dati malformati.`); }
     }
-    renderBanner(problems, severe || broken);
+    renderBanner(problems, notes, severe || broken);
     renderStatus(d, severe || broken);
   }
 
@@ -839,7 +844,7 @@
       render(d);
     } catch (e) {
       renderBanner([`Impossibile caricare i dati dell'analisi (${e.message}). ` +
-        (data ? "Mostro l'ultima versione caricata." : "Riprova tra qualche minuto.")], true);
+        (data ? "Mostro l'ultima versione caricata." : "Riprova tra qualche minuto.")], [], true);
       $("sys-dot").className = "dot-pulse down";
       $("sys-text").textContent = "Dati non raggiungibili";
     }
